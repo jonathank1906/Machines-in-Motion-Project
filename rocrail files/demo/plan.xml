@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<plan rocrailversion="26.10.26" rocrailpwd="C:\Users\jonat\Downloads\Rocrail-Windows-WIN64\demo" rocrailos="win64" rocrailip="10.126.51.104" donkey="true" healthy="true" rocguiversion="2.0.999 revision 15922" rocrailarch="X86_64" IIDs="vcs-1" supportkey="false" title="New Plan" remark="" rocrailbranch="master" rocrailrevision="7497" rocrailorigin="DAILY">
+<plan rocrailversion="26.10.26" rocrailpwd="" rocrailos="win64" rocrailip="10.126.51.104" donkey="true" healthy="true" rocguiversion="2.0.999 revision 15922" rocrailarch="X86_64" IIDs="vcs-1" supportkey="false" title="New Plan" remark="" rocrailbranch="master" rocrailrevision="7497" rocrailorigin="DAILY">
   <zlevel title="Level 0" active="true"/>
   <boosterlist/>
   <lightctrl converted="true"/>
