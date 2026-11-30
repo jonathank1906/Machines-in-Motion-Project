@@ -40,16 +40,24 @@ app = FastAPI(lifespan=lifespan)
 frontend_path = os.path.join(os.path.dirname(__file__), '..', 'frontend')
 app.mount("/static", StaticFiles(directory=frontend_path), name="static")
 
-rocrail_images_path = os.environ.get(
-    "ROCRAIL_IMAGES_PATH",
-    r"C:\Users\jonat\Downloads\Rocrail-Windows-WIN64\images",
-)
-if os.path.exists(rocrail_images_path):
+def _mount_rocrail_images(app: FastAPI, images_path: str) -> None:
+    if not images_path:
+        return
+    if not os.path.isdir(images_path):
+        raise RuntimeError(
+            f"Configured Rocrail images directory does not exist: {images_path}"
+        )
     app.mount(
         "/rocrail-images",
-        StaticFiles(directory=rocrail_images_path),
+        StaticFiles(directory=images_path),
         name="rocrail_images",
     )
+
+rocrail_images_path = os.environ.get(
+    "ROCRAIL_IMAGES_PATH",
+    config.ROCRAIL_IMAGES_PATH,
+).strip()
+_mount_rocrail_images(app, rocrail_images_path)
 
 
 @app.get("/")
