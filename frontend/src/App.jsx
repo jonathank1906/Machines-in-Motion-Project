@@ -185,7 +185,7 @@ export default function App() {
   const tracks = theme === "dark" ? darkModeTracks : lightModeTracks
 
   const [liveState, setLiveState] = useState({ locomotives: {}, switches: {} })
-  const [allowed, setAllowed] = useState({ locos: [], switches: [] })
+  const [allowed, setAllowed] = useState({ locos: [], switches: [], maxSpeed: 0 })
   const [selectedLoco, setSelectedLoco] = useState("")
   const [drawerOpen, setDrawerOpen] = useState(false)
   const [localSpeed, setLocalSpeed] = useState(0)
@@ -211,6 +211,7 @@ export default function App() {
         setAllowed({
           locos: data.locos ?? [],
           switches: data.switches ?? [],
+          maxSpeed: data.max_speed ?? 0,
         })
         if (data.locos?.length > 0) setSelectedLoco(data.locos[0])
       })
@@ -252,6 +253,16 @@ export default function App() {
     direction: "forward",
   }
   const isSelectedOffline = activeLoco.status === "offline"
+  const speedTicks = allowed.maxSpeed > 0
+    ? [
+        allowed.maxSpeed,
+        ...Array.from(
+          { length: Math.floor((allowed.maxSpeed - 1) / 10) },
+          (_, index) => Math.floor((allowed.maxSpeed - 1) / 10) * 10 - index * 10,
+        ),
+        0,
+      ]
+    : [0]
 
   useEffect(() => {
     clearTimeout(releaseTimer.current)
@@ -510,7 +521,7 @@ export default function App() {
                       aria-hidden="true"
                       className="flex h-full flex-col justify-between py-1 text-xs text-muted-foreground"
                     >
-                      {[60, 50, 40, 30, 20, 10, 0].map((speed) => (
+                      {speedTicks.map((speed) => (
                         <div key={speed} className="flex items-center gap-1">
                           <span className="w-5 text-right">{speed}</span>
                           <span className="h-px w-3 bg-muted-foreground/60" />
@@ -521,7 +532,7 @@ export default function App() {
                       id="throttle"
                       orientation="vertical"
                       value={[localSpeed]}
-                      max={60}
+                      max={allowed.maxSpeed}
                       step={1}
                       onValueChange={handleSpeedChange}
                       onValueCommit={handleSpeedCommit}
