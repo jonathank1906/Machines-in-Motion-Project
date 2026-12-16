@@ -100,7 +100,15 @@ function LocoThumbnail({ locoId, imageName, roadname }) {
   )
 }
 
-function LocoDrawer({ open, onClose, locos, liveState, selectedLoco, onSelect }) {
+function LocoDrawer({
+  open,
+  onClose,
+  locos,
+  liveState,
+  selectedLoco,
+  onSelect,
+  connectionLost,
+}) {
   return (
     <Drawer
       open={open}
@@ -116,21 +124,36 @@ function LocoDrawer({ open, onClose, locos, liveState, selectedLoco, onSelect })
       >
         <DrawerHeader className="p-0">
           <DrawerTitle>Train fleet</DrawerTitle>
-          <DrawerDescription>Select a train to control.</DrawerDescription>
+          <DrawerDescription>
+            {connectionLost
+              ? "Connection lost. Trains can't be selected until it's back."
+              : "Select a train to control."}
+          </DrawerDescription>
         </DrawerHeader>
 
         <div className="mt-6 flex flex-col gap-3 overflow-y-auto">
           {locos.map((locoId) => {
             const loco = liveState.locomotives?.[locoId] || {}
             const selected = locoId === selectedLoco
+            // A train is unavailable if Rocrail/the backend is unreachable,
+            // or if its own bridge (LEGO hub) reports it offline.
+            const trainOffline = loco.status === "offline"
+            const unavailable = connectionLost || trainOffline
+            const statusText = connectionLost
+              ? "Unavailable: connection lost"
+              : trainOffline
+                ? "Train offline"
+                : `${loco.speed ?? 0}% · ${loco.direction || "forward"}`
+
             return (
               <button
                 type="button"
                 key={locoId}
-                disabled={loco.status === "offline"}
+                disabled={unavailable}
+                aria-disabled={unavailable}
                 className={`flex items-center gap-3 rounded-lg border p-3 text-left transition-colors ${
-                  loco.status === "offline"
-                    ? "pointer-events-none opacity-40"
+                  unavailable
+                    ? `pointer-events-none opacity-40 ${selected ? "border-primary" : ""}`
                     : selected
                       ? "border-primary bg-primary/10"
                       : "hover:bg-muted"
@@ -153,13 +176,11 @@ function LocoDrawer({ open, onClose, locos, liveState, selectedLoco, onSelect })
                     {loco.desc || locoId}
                   </span>
                   <span className={`mt-1 block text-xs ${
-                    loco.status === "offline"
+                    unavailable
                       ? "font-medium text-red-500"
                       : "text-muted-foreground"
                   }`}>
-                    {loco.status === "offline"
-                      ? "Train offline"
-                      : `${loco.speed ?? 0}% · ${loco.direction || "forward"}`}
+                    {statusText}
                   </span>
                 </span>
               </button>
@@ -537,6 +558,7 @@ export default function App() {
         liveState={liveState}
         selectedLoco={selectedLoco}
         onSelect={setSelectedLoco}
+        connectionLost={offline}
       />
 
       <main className="mx-auto w-full max-w-4xl flex-1 space-y-6 p-6">
