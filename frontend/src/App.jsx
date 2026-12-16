@@ -66,6 +66,18 @@ const STATUS = {
   offline: { label: "Offline", dot: "bg-red-500", ping: false },
 }
 
+// How long a clicked direction is shown before falling back to Rocrail's value
+// if Rocrail hasn't confirmed it.
+const DIRECTION_CONFIRM_MS = 3000
+
+async function readError(res) {
+  try {
+    const body = await res.json()
+    if (body?.detail) return String(body.detail)
+  } catch {}
+  return `Request failed (${res.status})`
+}
+
 function LocoThumbnail({ locoId, imageName, roadname }) {
   const src = imageName
     ? `/rocrail-images/${imageName}`
@@ -191,8 +203,11 @@ export default function App() {
   const [localSpeed, setLocalSpeed] = useState(0)
   const [lightsState, setLightsState] = useState({})
   const lightOn = lightsState[selectedLoco] || false
+  // Directions clicked but not yet confirmed by Rocrail: { [locoId]: "forward" | "reverse" }
+  const [pendingDir, setPendingDir] = useState({})
   const [failures, setFailures] = useState(0)
   const [hasConnected, setHasConnected] = useState(false)
+  const [commandError, setCommandError] = useState("")
   const locoRef = useRef("")
   locoRef.current = selectedLoco
   const estop = !!liveState.estop
@@ -240,6 +255,28 @@ export default function App() {
 
   useEffect(() => () => clearTimeout(releaseTimer.current), [])
 
+  // Command errors clear themselves after a while (or on the next success).
+  useEffect(() => {
+    if (!commandError) return
+    const t = setTimeout(() => setCommandError(""), 8000)
+    return () => clearTimeout(t)
+  }, [commandError])
+
+  // Once Rocrail reports the direction we asked for, stop overriding it.
+  useEffect(() => {
+    setPendingDir((prev) => {
+      let changed = false
+      const next = { ...prev }
+      for (const [id, dir] of Object.entries(prev)) {
+        if (liveState.locomotives?.[id]?.direction === dir) {
+          delete next[id]
+          changed = true
+        }
+      }
+      return changed ? next : prev
+    })
+  }, [liveState.locomotives])
+
   const status =
     failures >= 2 || liveState.status === "offline"
       ? "offline"
@@ -253,6 +290,23 @@ export default function App() {
     direction: "forward",
   }
   const isSelectedOffline = activeLoco.status === "offline"
+  // Show the clicked direction straight away; fall back to Rocrail's value.
+  const shownDirection = pendingDir[selectedLoco] ?? activeLoco.direction ?? "forward"
+
+  // Latest speed reported by Rocrail, readable from timers and callbacks.
+  const serverSpeed = useRef(0)
+  serverSpeed.current = activeLoco.speed ?? 0
+
+  // Bring the slider in line with Rocrail (ignoring tiny differences).
+  const syncFromServer = () => {
+    const s = serverSpeed.current
+    setLocalSpeed((prev) => {
+      if (s === 0) return 0
+      if (Math.abs(s - prev) <= 2) return prev
+      return s
+    })
+  }
+
   const speedTicks = allowed.maxSpeed > 0
     ? [
         allowed.maxSpeed,
@@ -264,33 +318,50 @@ export default function App() {
       ]
     : [0]
 
+  // Reset the throttle only when a different train is selected.
+  // Live speed updates for the current train are handled by the next effect.
   useEffect(() => {
     clearTimeout(releaseTimer.current)
     syncLock.current = false
     pendingSend.current = false
-    const locoData = liveState.locomotives?.[selectedLoco] || {}
-    const targetSpeed = locoData.speed ?? 0
+    const targetSpeed = liveState.locomotives?.[selectedLoco]?.speed ?? 0
     desiredSpeed.current = targetSpeed
     setLocalSpeed(targetSpeed)
-  }, [selectedLoco, liveState.locomotives])
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedLoco])
 
+  // Follow Rocrail's speed, except while the user is actively using the throttle.
   useEffect(() => {
-    if (activeLoco.speed !== undefined && !syncLock.current) {
-      setLocalSpeed((prevSpeed) => {
-        if (activeLoco.speed === 0) return 0
-        if (Math.abs(activeLoco.speed - prevSpeed) <= 2) {
-          return prevSpeed
-        }
-        return activeLoco.speed
-      })
-    }
+    if (!syncLock.current) syncFromServer()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeLoco.speed])
 
-  const post = (path) =>
-    fetch(path, { method: "POST" }).catch((err) => {
+  // An emergency stop (from this screen or any other) zeroes the throttle.
+  useEffect(() => {
+    if (!estop) return
+    clearTimeout(releaseTimer.current)
+    syncLock.current = false
+    pendingSend.current = false
+    desiredSpeed.current = 0
+    setLocalSpeed(0)
+  }, [estop])
+
+  const post = async (path) => {
+    try {
+      const res = await fetch(path, { method: "POST" })
+      if (res.ok) {
+        setCommandError("")
+      } else {
+        setCommandError(await readError(res))
+      }
+      return res
+    } catch (err) {
       console.error("Request error:", err)
       setFailures((f) => Math.max(f, 2))
-    })
+      setCommandError("Could not reach the control server.")
+      return null
+    }
+  }
 
   const pumpSpeed = async () => {
     if (isSelectedOffline || offline || estop) {
@@ -317,9 +388,11 @@ export default function App() {
           break
         }
         if (!res.ok) {
+          setCommandError(await readError(res))
           if (res.status >= 500) retrySoon()
           break
         }
+        setCommandError("")
       }
     } catch (err) {
       console.error("Request error:", err)
@@ -330,6 +403,15 @@ export default function App() {
     }
   }
 
+  const releaseSyncLockLater = () => {
+    clearTimeout(releaseTimer.current)
+    releaseTimer.current = setTimeout(() => {
+      syncLock.current = false
+      // Catch up on anything Rocrail changed while the slider was locked.
+      syncFromServer()
+    }, 1500)
+  }
+
   const handleSpeedChange = ([speed]) => {
     if (isSelectedOffline || offline || estop) return
     setLocalSpeed(speed)
@@ -337,15 +419,14 @@ export default function App() {
     desiredSpeed.current = speed
     pendingSend.current = true
     pumpSpeed()
-    clearTimeout(releaseTimer.current)
+    // Restart the release timer on every change, so the lock is released
+    // even if the slider never fires onValueCommit.
+    releaseSyncLockLater()
   }
 
   const handleSpeedCommit = () => {
     if (isSelectedOffline || offline || estop) return
-    clearTimeout(releaseTimer.current)
-    releaseTimer.current = setTimeout(() => {
-      syncLock.current = false
-    }, 1500)
+    releaseSyncLockLater()
   }
 
   const whenIdle = async (fn) => {
@@ -355,29 +436,56 @@ export default function App() {
 
   const setDirection = (dir) => {
     if (!selectedLoco || !dir || isSelectedOffline || offline) return
+    const loco = selectedLoco
+
+    // Changing direction always stops the train (the backend sets speed 0),
+    // so show that immediately instead of waiting for Rocrail.
+    syncLock.current = true
     pendingSend.current = false
     desiredSpeed.current = 0
-    whenIdle(() => post(`/api/loco/${selectedLoco}/direction/${dir}`))
+    setLocalSpeed(0)
+    releaseSyncLockLater()
+
+    // Highlight the new direction immediately too.
+    setPendingDir((prev) => ({ ...prev, [loco]: dir }))
+    const dropPending = () =>
+      setPendingDir((prev) => {
+        if (prev[loco] !== dir) return prev
+        const next = { ...prev }
+        delete next[loco]
+        return next
+      })
+    // Never show an unconfirmed direction for long.
+    setTimeout(dropPending, DIRECTION_CONFIRM_MS)
+
+    whenIdle(async () => {
+      const res = await post(`/api/loco/${loco}/direction/${dir}`)
+      if (!res?.ok) dropPending()
+    })
   }
 
   const toggleLight = () => {
     if (!selectedLoco || isSelectedOffline || offline) return
+    const loco = selectedLoco
     const newState = !lightOn
-    setLightsState((prev) => ({ ...prev, [selectedLoco]: newState }))
-    whenIdle(() => post(`/api/loco/${selectedLoco}/light/${newState}`))
+    setLightsState((prev) => ({ ...prev, [loco]: newState }))
+    whenIdle(async () => {
+      const res = await post(`/api/loco/${loco}/light/${newState}`)
+      if (!res?.ok) {
+        // Command didn't go through: put the button back the way it was.
+        setLightsState((prev) => ({ ...prev, [loco]: !newState }))
+      }
+    })
   }
 
   const stopLoco = () => {
     if (!selectedLoco || isSelectedOffline || offline) return
     syncLock.current = true
-    clearTimeout(releaseTimer.current)
     setLocalSpeed(0)
     desiredSpeed.current = 0
     pendingSend.current = true
     pumpSpeed()
-    releaseTimer.current = setTimeout(() => {
-      syncLock.current = false
-    }, 1500)
+    releaseSyncLockLater()
   }
 
   const emergencyStop = () => {
@@ -449,6 +557,13 @@ export default function App() {
               All trains are stopped and locked.
               <Button size="sm" onClick={resetEstop}>Reset and drive</Button>
             </AlertDescription>
+          </Alert>
+        )}
+        {commandError && (
+          <Alert variant="destructive" role="alert">
+            <AlertTriangle />
+            <AlertTitle>Command failed</AlertTitle>
+            <AlertDescription>{commandError}</AlertDescription>
           </Alert>
         )}
 
@@ -564,9 +679,9 @@ export default function App() {
                         ].map(({ dir, label, Icon }) => (
                           <Button
                             key={dir}
-                            variant={activeLoco.direction === dir ? "default" : "outline"}
+                            variant={shownDirection === dir ? "default" : "outline"}
                             className="flex-1 gap-1.5"
-                            aria-pressed={activeLoco.direction === dir}
+                            aria-pressed={shownDirection === dir}
                             disabled={!selectedLoco || isSelectedOffline || offline}
                             onClick={() => setDirection(dir)}
                           >

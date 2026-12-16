@@ -15,12 +15,13 @@ BRIDGE_STATUS = {}
 
 async def heartbeat_loop():
     while True:
-        try:
-            await adapter.send_command('<clock cmd="get"/>', 'clock')
-        except asyncio.CancelledError:
-            raise
-        except Exception as exc:
-            print(f"[heartbeat] Rocrail pulse failed: {exc}", flush=True)
+        if adapter.connected:
+            try:
+                await adapter.send_command('<clock cmd="get"/>', 'clock')
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                print(f"[heartbeat] Rocrail pulse failed: {exc}", flush=True)
         await asyncio.sleep(2.0)
 
 

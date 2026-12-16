@@ -1,8 +1,11 @@
 import asyncio
 import csv
 import os
+import queue
 import sys
+import threading
 import time
+import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
 from datetime import datetime
@@ -13,25 +16,26 @@ from bleak import BleakClient
 BROKER_HOST = "localhost"
 BROKER_PORT = 1883
 COMMAND_TOPIC = "rocrail/service/command"
+STATUS_URL = "http://localhost:8000/api/bridge/status/{loco_id}/{status}"
 
 TRAIN_CONFIGS = [
     {
         "name": "60337",
-        "keys": {"1", "60337"},
+        "addr": "1",
         "mac": "9C:9A:C0:4A:8B:B9",
         "has_light": True,
         "direction_sign": 1,
     },
     {
         "name": "60470",
-        "keys": {"2", "60470"},
+        "addr": "2",
         "mac": "9C:9A:C0:4B:FD:20",
         "has_light": False,
         "direction_sign": 1,
     },
     {
         "name": "60508",
-        "keys": {"3", "60508"},
+        "addr": "3",
         "mac": "9C:9A:C0:33:9F:EB",
         "has_light": False,
         "direction_sign": 1,
@@ -51,13 +55,45 @@ LOG_FILE = "latency_log.csv"
 HUB_CHAR_UUID = "00001624-1212-efde-1623-785feabcd123"
 
 
+_status_queue: "queue.Queue" = queue.Queue()
+_status_thread = None
+
+
+def _status_worker():
+    while True:
+        item = _status_queue.get()
+        if item is None:
+            return
+        loco_id, status = item
+        try:
+            url = STATUS_URL.format(
+                loco_id=urllib.parse.quote(loco_id, safe=""),
+                status=status,
+            )
+            request = urllib.request.Request(url, method="POST")
+            urllib.request.urlopen(request, timeout=2)
+        except Exception:
+            pass
+
+
+def start_status_reporter():
+    global _status_thread
+    if _status_thread is None:
+        _status_thread = threading.Thread(
+            target=_status_worker, name="status-reporter", daemon=True)
+        _status_thread.start()
+
+
+def stop_status_reporter(timeout: float = 7.0):
+    """Send any queued reports (e.g. final 'offline'), then stop the worker."""
+    if _status_thread is not None:
+        _status_queue.put(None)
+        _status_thread.join(timeout)
+
+
 def report_status(loco_id: str, status: str):
-    try:
-        url = f"http://localhost:8000/api/bridge/status/{loco_id}/{status}"
-        request = urllib.request.Request(url, method="POST")
-        urllib.request.urlopen(request, timeout=2)
-    except Exception:
-        pass
+    """Non-blocking: queue the report for the worker thread (order preserved)."""
+    _status_queue.put((loco_id, status))
 
 
 def speed_to_power(v: float, v_max: float) -> int:
@@ -68,9 +104,15 @@ def speed_to_power(v: float, v_max: float) -> int:
 
 
 def find_train_config(loco_id: str, addr: str):
-    for cfg in TRAIN_CONFIGS:
-        if loco_id in cfg["keys"] or addr in cfg["keys"]:
-            return cfg
+    if loco_id:
+        for cfg in TRAIN_CONFIGS:
+            if cfg["name"] == loco_id:
+                return cfg
+        return None
+    if addr:
+        for cfg in TRAIN_CONFIGS:
+            if cfg["addr"] == addr:
+                return cfg
     return None
 
 
@@ -198,7 +240,7 @@ async def connect_hub(cfg, last_cmds):
         if not client.is_connected:
             return
         p = max(-TOP_POWER, min(TOP_POWER, power)) if port_id == MOTOR_PORT else power
-        data = bytes([0x08, 00, 0x81, port_id, 0x11, 0x51, 0x00, p & 0xFF])
+        data = bytes([0x08, 0x00, 0x81, port_id, 0x11, 0x51, 0x00, p & 0xFF])
         await client.write_gatt_char(HUB_CHAR_UUID, data, response=False)
 
     bridge = Bridge(name, write, has_light=cfg["has_light"])
@@ -209,8 +251,10 @@ async def connect_hub(cfg, last_cmds):
 
 
 async def main():
+    start_status_reporter()
+
     loop = asyncio.get_running_loop()
-    queue: asyncio.Queue = asyncio.Queue()
+    queue_: asyncio.Queue = asyncio.Queue()
     last_cmds = {}
     clients = {}
     bridges = {}
@@ -224,6 +268,7 @@ async def main():
 
     if not bridges:
         print("No LEGO hubs connected. Turn on at least one hub and run again.")
+        stop_status_reporter()
         return
 
     print(f"\nActive trains connected: {len(bridges)}/{len(TRAIN_CONFIGS)}")
@@ -236,11 +281,11 @@ async def main():
 
     def on_message(c, userdata, msg):
         loop.call_soon_threadsafe(
-            queue.put_nowait,
+            queue_.put_nowait,
             ("msg", msg.payload.decode(errors="replace"), time.perf_counter()))
 
     def on_disconnect(c, userdata, flags, reason_code, properties=None):
-        loop.call_soon_threadsafe(queue.put_nowait, ("mqtt_down",))
+        loop.call_soon_threadsafe(queue_.put_nowait, ("mqtt_down",))
 
     mq.on_connect, mq.on_message, mq.on_disconnect = on_connect, on_message, on_disconnect
     mq.connect(BROKER_HOST, BROKER_PORT, keepalive=10)
@@ -251,7 +296,7 @@ async def main():
 
         while any(c.is_connected for c in clients.values()):
             try:
-                item = await asyncio.wait_for(queue.get(), timeout=0.5)
+                item = await asyncio.wait_for(queue_.get(), timeout=0.5)
                 last_heartbeat = time.monotonic()
             except asyncio.TimeoutError:
                 if time.monotonic() - last_heartbeat > 5.0:
@@ -316,6 +361,7 @@ async def main():
                     await c.disconnect()
             except Exception:
                 pass
+        stop_status_reporter()
 
 
 if __name__ == "__main__":

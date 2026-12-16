@@ -234,7 +234,7 @@ class RocrailAdapter(CommandsMixin):
 
     async def _request_state(self):
         await self._send_on_listener('<client name="ExhibitUI"/>', name="client")
-        
+
         await self._send_on_listener('<model cmd="lclist"/>')
         if self.sync_switches:
             await self._send_on_listener('<model cmd="swlist"/>')
@@ -261,13 +261,16 @@ class RocrailAdapter(CommandsMixin):
             buf = self._process(buf + data)
             if len(buf) > 5_000_000:
                 buf = b""
-                
+
     async def send_command(self, body, name):
-        if not self.connected or not self.writer:
-            self._log("Cannot send command: not connected to Rocrail")
-            return
-            
+        """Send one command to Rocrail.
+
+        Raises ConnectionError when there is no live connection, so callers
+        (and the HTTP API) report a failure instead of a false success.
+        """
         async with self._command_lock:
+            if not self.connected or not self.writer:
+                raise ConnectionError("not connected to Rocrail")
             await self._send_on_listener(body, name=name)
 
     @staticmethod
